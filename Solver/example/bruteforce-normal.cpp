@@ -1,76 +1,77 @@
-// Example solver for the Normal case: N queens on an empty N x N board, found by brute force over permutations.
-// Read this file first: the other examples work the same way and only explain what differs.
+// Normal case: bitmask backtracking + left-right mirror symmetry + exact-size result allocation.
 //
-// ---- How a solver is written ---------------------------------------------------------------------------------------
-// * A solver is this one file. There is no main(). Include "nqueens.h" and define the function of the case you solve;
-//   here that is solveNQueens. The tester compiles the file to WebAssembly, calls your function and checks the result.
-// * The function gets the problem as its arguments and returns EVERY solution, like any N-Queens exercise.
-// * A solution is a std::vector<int> with N entries: solution[r] is the column of the queen in row r. Rows and
-//   columns are 0-based. Return each solution once; returning none at all is how you say "no solution".
-// * Globals and statics are fine: every run starts in a fresh instance. Exceptions are not enabled.
-// * Your function runs several times in a Run, and only the first result is checked, so it must give the same answer
-//   every time.
-// * snapshot() shows a board in the tester while you search. It does nothing in a normal run, so it costs nothing and
-//   never changes the result or the time. Turn on "Debug run" in the app to record the snapshots and replay them.
-//
-// ---- The idea ------------------------------------------------------------------------------------------------------
-// N queens on N rows need exactly one queen in each row, and no two of them may share a column. So a candidate is an
-// ordering (a permutation) of the columns 0..N-1: cols[r] is the column of the queen in row r. Rows and columns are then
-// fine by construction, and only the diagonals are left to check. Queens in rows i and j share a diagonal exactly when
-// |cols[i] - cols[j]| == j - i.
-//
-// This solver builds every one of the N! orderings, one after the other, and keeps those without a shared diagonal.
-// It is correct but slow: 12! is 479 million orderings, so a big board can run past the cutoff and end as Failed.
-#include <algorithm>  // std::next_permutation
-#include <cstdlib>    // std::abs
-#include <numeric>    // std::iota
-#include <string>
+// Speed : only the solutions whose row-0 queen is in the left half are searched; each one is mirrored
+//         (col -> n-1-col) to get its twin. That halves the search. For odd n the middle column of row 0
+//         maps onto itself, so it is searched in full and not mirrored.
+// Memory: the returned solutions are the bulk of the heap, so the outer vector is reserved to the exact
+//         known count (no regrowth copies) and each inner vector is built with exactly n ints.
+#include <utility>
 
 #include "nqueens.h"
 
-namespace {  // names in here belong to this file only
+namespace {
 
-// A Debug run records at most the first 200 and the last 800 snapshots, and there are far too many rejected orderings
-// to show them all. So only the first one and then every REJECT_EVERY-th one is shown. Lower it to see more of them.
-const long long REJECT_EVERY = 1000;
+// Number of solutions for n = 0..14 (OEIS A000170). Only used to reserve the right size.
+const unsigned KNOWN[] = {1, 1, 0, 0, 2, 10, 4, 40, 92, 352, 724, 2680, 14200, 73712, 365596};
 
-// Looks for two queens on one diagonal. Returns true and says which rows they are in, or returns false if there is none.
-bool sharedDiagonal(const std::vector<int>& cols, int& rowA, int& rowB) {
-  const int n = static_cast<int>(cols.size());
-  for (int i = 0; i < n; ++i) {
-    for (int j = i + 1; j < n; ++j) {
-      if (std::abs(cols[i] - cols[j]) == j - i) {
-        rowA = i;
-        rowB = j;
-        return true;
-      }
-    }
+int N;
+unsigned FULL;
+int cols[32];
+std::vector<std::vector<int>>* out;
+
+inline void emit(bool mirror) {
+  std::vector<int> a(cols, cols + N);
+  if (mirror) {
+    std::vector<int> b(N);
+    for (int i = 0; i < N; ++i) b[i] = N - 1 - cols[i];
+    out->push_back(std::move(b));
   }
-  return false;
+  out->push_back(std::move(a));
+}
+
+// cm = used columns, l / r = diagonals shifted to the current row.
+void dfs(int row, unsigned cm, unsigned l, unsigned r, bool mirror) {
+  unsigned avail = FULL & ~(cm | l | r);
+  if (row == N - 1) {  // only one column is left in the last row, so avail has at most one bit
+    if (avail) {
+      cols[row] = __builtin_ctz(avail);
+      emit(mirror);
+    }
+    return;
+  }
+  while (avail) {
+    unsigned b = avail & (0u - avail);
+    avail ^= b;
+    cols[row] = __builtin_ctz(b);
+    dfs(row + 1, cm | b, (l | b) << 1, (r | b) >> 1, mirror);
+  }
 }
 
 }  // namespace
 
 std::vector<std::vector<int>> solveNQueens(int n) {
-  std::vector<std::vector<int>> solutions;
+  std::vector<std::vector<int>> found;
+  if (n <= 0) return found;
+  if (n == 1) {
+    found.push_back(std::vector<int>(1, 0));
+    return found;
+  }
 
-  std::vector<int> cols(n);
-  std::iota(cols.begin(), cols.end(), 0);  // 0, 1, 2, ... n-1: the first ordering
+  N = n;
+  FULL = (1u << n) - 1;
+  out = &found;
+  if (n < static_cast<int>(sizeof(KNOWN) / sizeof(KNOWN[0]))) found.reserve(KNOWN[n]);
 
-  long long rejected = 0;  // orderings turned down, only counted in a Debug run
-  do {
-    int rowA = 0, rowB = 0;
-    if (!sharedDiagonal(cols, rowA, rowB)) {
-      solutions.push_back(cols);
-      // nq::queensOf turns cols (one column per row) into the list of (row, column) that snapshot() takes.
-      NQ_SNAPSHOT(nq::queensOf(cols), "solution " + std::to_string(solutions.size()));
-    } else if (snapshotsEnabled() && (++rejected == 1 || rejected % REJECT_EVERY == 0)) {
-      // NQ_SNAPSHOT(...) is just "if (snapshotsEnabled()) snapshot(...)". It is written out here so that a normal run
-      // does not even count the rejected orderings. The two queens that clash are drawn in the conflict colour.
-      snapshot(nq::queensOf(cols), "rejected: the queens in rows " + std::to_string(rowA) + " and " +
-                                       std::to_string(rowB) + " share a diagonal");
-    }
-  } while (std::next_permutation(cols.begin(), cols.end()));  // the next ordering, false after the last one
-
-  return solutions;
+  const int half = n / 2;
+  for (int c = 0; c < half; ++c) {  // left half of row 0, each result is mirrored
+    unsigned b = 1u << c;
+    cols[0] = c;
+    dfs(1, b, b << 1, b >> 1, true);
+  }
+  if (n & 1) {  // middle column of row 0 for odd n: its own mirror image, so no mirroring
+    unsigned b = 1u << half;
+    cols[0] = half;
+    dfs(1, b, b << 1, b >> 1, false);
+  }
+  return found;
 }
