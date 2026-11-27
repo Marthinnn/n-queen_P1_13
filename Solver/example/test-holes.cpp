@@ -1,20 +1,7 @@
-// Solver N-Queens Holes v2: backtracking per baris + bitmask + pemangkasan kolom mati
-// + baris terakhir tanpa rekursi + simetri cermin (bila pola lubang simetris).
-//
-// Aturan (sama dengan contoh brute force):
-//   - Ratu tidak boleh berdiri di lubang 'H', tetapi serangan MENEMBUS lubang.
-//   - Tepat satu ratu per baris dan per kolom, jadi solusi = permutasi kolom.
-//
-// Representasi: satu bilangan 64-bit = himpunan kolom (bit c = kolom c). Batas n <= 64.
-//   cols : kolom yang sudah dipakai ratu di baris atas
-//   d1   : kolom yang diserang diagonal (turun ke kanan), sudah digeser sesuai baris sekarang
-//   d2   : kolom yang diserang diagonal (turun ke kiri),  sudah digeser sesuai baris sekarang
-//   hole[r]  : kolom yang berupa lubang di baris r
-//   reach[r] : gabungan kolom NON-lubang di baris r, r+1, ..., n-1
-//              (kolom di luar reach[r] tidak akan pernah bisa diisi ratu dari baris r ke bawah)
-//
-// Memori: selama pencarian TIDAK ada alokasi. Satu-satunya alokasi adalah vector solusi yang
-// memang dikembalikan (satu vector<int> berukuran n per solusi), jadi tidak ada yang bisa dihemat lagi.
+#ifndef NQ_LOW_MEMORY
+#define NQ_LOW_MEMORY 0
+#endif
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -24,109 +11,225 @@
 
 namespace {
 
-typedef unsigned long long u64;
+typedef uint32_t u32;
+const int MAXN = 32;
 
-struct Solver {
-  int n;
-  u64 full;       // n bit bernilai 1
-  u64 firstMask;  // kolom yang boleh dipakai di baris 0 (dipakai untuk simetri)
-  bool mirror;    // true: tiap solusi yang ditemukan dicatat bersama bayangan cerminnya
-  std::vector<u64> hole;
-  std::vector<u64> reach;
-  std::vector<int> cur;                // cur[r] = kolom ratu di baris r
-  std::vector<std::vector<int>>* out;  // hasil
+template <bool Collect, bool Holes>
+long search(int n, u32 full, const u32* hole, const u32* dead, bool mirror,
+            std::vector<std::vector<int>>* out) {
+  u32 cl[MAXN], d1[MAXN], d2[MAXN], av[MAXN];
+  int col[MAXN];
+  const int last = n - 1;
+  long count = 0;
 
-  // Mencatat solusi yang sudah lengkap di cur.
-  void emit() {
-    out->push_back(cur);
-    if (mirror) {
-      // Papan simetri kiri-kanan: mencerminkan kolom (c -> n-1-c) menghasilkan solusi sah lain,
-      // dan tidak pernah sama dengan aslinya (untuk n >= 2). Jadi tidak perlu dicari lagi.
-      std::vector<int> m(n);
-      for (int i = 0; i < n; ++i) m[i] = n - 1 - cur[i];
-      out->push_back(std::move(m));
+  cl[0] = d1[0] = d2[0] = 0;
+  av[0] = ~hole[0] & full;
+  int r = 0;
+  for (;;) {
+    u32 a = av[r];
+    if (!a) {
+      if (r == 0) break;
+      --r;
+      continue;
     }
-    NQ_SNAPSHOT(nq::queensOf(cur), "solution " + std::to_string(out->size()));
-  }
+    const u32 p = a & (0u - a);
+    av[r] = a ^ p;
+    col[r] = __builtin_ctz(p);
 
-  void dfs(int r, u64 cols, u64 d1, u64 d2) {
-    if (r == n) {  // hanya tercapai jika n == 0 (baris terakhir ditangani di bawah)
-      emit();
-      return;
-    }
+    const u32 nc = cl[r] | p;
+    const u32 n1 = (d1[r] | p) << 1;
+    const u32 n2 = (d2[r] | p) >> 1;
 
-    // PEMANGKASAN KOLOM MATI: kolom yang belum terpakai, tetapi di baris r..n-1 semuanya lubang,
-    // tidak akan pernah mendapat ratu. Berarti cabang ini pasti gagal. Biaya: 1 operasi bit.
-    if ((~cols & full) & ~reach[r]) return;
-
-    // Kolom yang boleh dipakai di baris r: bukan kolom terpakai, bukan diserang diagonal, bukan lubang.
-    u64 avail = ~(cols | d1 | d2 | hole[r]) & full;
-    if (r == 0) avail &= firstMask;
-
-    // BARIS TERAKHIR: hanya satu kolom tersisa, jadi avail berisi paling banyak satu bit.
-    // Tidak perlu rekursi lagi, langsung catat.
-    if (r == n - 1) {
-      if (avail) {
-        cur[r] = __builtin_ctzll(avail);
-        emit();
+    if (r == last - 1) {
+      const u32 rem = ~nc & full;
+      if (!(rem & (n1 | n2 | hole[last]))) {
+        col[last] = __builtin_ctz(rem);
+        if (Collect) {
+          out->push_back(std::vector<int>(col, col + n));
+          if (mirror) {
+            std::vector<int> m(n);
+            for (int i = 0; i < n; ++i) m[i] = last - col[i];
+            out->push_back(std::move(m));
+          }
+          NQ_SNAPSHOT(nq::queensOf(std::vector<int>(col, col + n)), "solution " + std::to_string(out->size()));
+        } else {
+          count += mirror ? 2 : 1;
+        }
       }
-      return;
+      continue;
     }
 
+    ++r;
+    cl[r] = nc;
+    d1[r] = n1;
+    d2[r] = n2;
+    u32 next = ~(nc | n1 | n2 | hole[r]) & full;
+    if (Holes && (~nc & dead[r])) next = 0;
+    av[r] = next;
+  }
+  return count;
+}
+
+struct Ctx {
+  const u32* hole;
+  const u32* dead;
+  int col[MAXN];
+  long count;
+  bool mirror;
+  std::vector<std::vector<int>>* out;
+};
+
+template <int N, bool Collect>
+inline void emitSolution(Ctx& x) {
+  if (Collect) {
+    x.out->push_back(std::vector<int>(x.col, x.col + N));
+    if (x.mirror) {
+      std::vector<int> m(N);
+      for (int i = 0; i < N; ++i) m[i] = (N - 1) - x.col[i];
+      x.out->push_back(std::move(m));
+    }
+    NQ_SNAPSHOT(nq::queensOf(std::vector<int>(x.col, x.col + N)), "solution " + std::to_string(x.out->size()));
+  } else {
+    x.count += x.mirror ? 2 : 1;
+  }
+}
+
+template <int N, int R, bool Collect, bool Holes>
+inline void go(Ctx& x, u32 cols, u32 d1, u32 d2) {
+  constexpr u32 FULL = (1u << N) - 1;
+  if constexpr (R == N - 2) {
+    u32 avail = ~(cols | d1 | d2 | x.hole[R]) & FULL;
     while (avail) {
-      u64 p = avail & (~avail + 1);  // bit terendah = kolom terkecil yang tersedia
+      const u32 p = avail & (0u - avail);
       avail ^= p;
-      cur[r] = __builtin_ctzll(p);
-      // d1 bergeser ke kiri, d2 ke kanan setiap turun satu baris.
-      dfs(r + 1, cols | p, ((d1 | p) << 1) & full, (d2 | p) >> 1);
+      const u32 rem = ~(cols | p) & FULL;
+      if (!(rem & (((d1 | p) << 1) | ((d2 | p) >> 1) | x.hole[N - 1]))) {
+        x.col[R] = __builtin_ctz(p);
+        x.col[N - 1] = __builtin_ctz(rem);
+        emitSolution<N, Collect>(x);
+      }
+    }
+  } else {
+    if (Holes && (~cols & x.dead[R])) return;
+    u32 avail = ~(cols | d1 | d2 | x.hole[R]) & FULL;
+    while (avail) {
+      const u32 p = avail & (0u - avail);
+      avail ^= p;
+      x.col[R] = __builtin_ctz(p);
+      go<N, R + 1, Collect, Holes>(x, cols | p, (d1 | p) << 1, (d2 | p) >> 1);
     }
   }
-};
+}
+
+template <int N, bool Collect, bool Holes>
+long fixedN(const u32* hole, const u32* dead, bool mirror, std::vector<std::vector<int>>* out) {
+  Ctx x;
+  x.hole = hole;
+  x.dead = dead;
+  x.count = 0;
+  x.mirror = mirror;
+  x.out = out;
+  go<N, 0, Collect, Holes>(x, 0, 0, 0);
+  return x.count;
+}
+
+template <bool Collect, bool Holes>
+long dispatch(int n, u32 full, const u32* hole, const u32* dead, bool mirror, std::vector<std::vector<int>>* out) {
+  switch (n) {
+    case 4: return fixedN<4, Collect, Holes>(hole, dead, mirror, out);
+    case 5: return fixedN<5, Collect, Holes>(hole, dead, mirror, out);
+    case 6: return fixedN<6, Collect, Holes>(hole, dead, mirror, out);
+    case 7: return fixedN<7, Collect, Holes>(hole, dead, mirror, out);
+    case 8: return fixedN<8, Collect, Holes>(hole, dead, mirror, out);
+    case 9: return fixedN<9, Collect, Holes>(hole, dead, mirror, out);
+    case 10: return fixedN<10, Collect, Holes>(hole, dead, mirror, out);
+    case 11: return fixedN<11, Collect, Holes>(hole, dead, mirror, out);
+    case 12: return fixedN<12, Collect, Holes>(hole, dead, mirror, out);
+    default: return search<Collect, Holes>(n, full, hole, dead, mirror, out);
+  }
+}
 
 }  // namespace
 
 std::vector<std::vector<int>> solveHoles(int n, const std::vector<std::string>& grid) {
   std::vector<std::vector<int>> solutions;
+  if (n < 1 || n > MAXN) return solutions;
+  if (n == 1) {
+    if (grid[0][0] != 'H') solutions.push_back(std::vector<int>(1, 0));
+    return solutions;
+  }
+  if (n < 4) return solutions;
 
-  Solver s;
-  s.n = n;
-  s.full = (n >= 64) ? ~0ULL : ((1ULL << n) - 1);
-  s.firstMask = s.full;
-  s.mirror = false;
-  s.hole.assign(n, 0);
-  s.reach.assign(n + 1, 0);
-  s.cur.assign(n, 0);
-  s.out = &solutions;
+  const u32 full = (n == 32) ? 0xFFFFFFFFu : ((1u << n) - 1);
 
-  // Ubah grid menjadi mask lubang per baris, sekaligus cek apakah pola lubang simetris kiri-kanan.
+  u32 hole[MAXN];
   bool symmetric = true;
   for (int r = 0; r < n; ++r) {
+    u32 m = 0;
     for (int c = 0; c < n; ++c) {
-      if (grid[r][c] == 'H') s.hole[r] |= (1ULL << c);
+      if (grid[r][c] == 'H') m |= 1u << c;
       if (grid[r][c] != grid[r][n - 1 - c]) symmetric = false;
     }
-    // Satu baris penuh lubang: tidak mungkin ada N ratu.
-    if (s.hole[r] == s.full && n > 0) return solutions;
+    if (m == full) return solutions;
+    hole[r] = m;
   }
 
-  // reach[r] dari bawah ke atas. Kolom yang seluruhnya lubang membuat reach[0] != full: tidak ada solusi.
-  for (int r = n - 1; r >= 0; --r) s.reach[r] = s.reach[r + 1] | (~s.hole[r] & s.full);
-  if (s.reach[0] != s.full) return solutions;
-
-  // Simetri dimatikan pada Debug run supaya snapshot menampilkan setiap solusi apa adanya.
-  if (n >= 2 && symmetric && !snapshotsEnabled()) {
-    // Cari hanya solusi dengan ratu baris 0 di separuh kiri, lalu cerminkan.
-    s.mirror = true;
-    s.firstMask = (1ULL << (n / 2)) - 1;
-    s.dfs(0, 0, 0, 0);
-    if (n & 1) {
-      // n ganjil: kolom tengah bayangannya dirinya sendiri di baris 0, jadi cari penuh tanpa cermin.
-      s.mirror = false;
-      s.firstMask = 1ULL << (n / 2);
-      s.dfs(0, 0, 0, 0);
-    }
+  struct Job {
+    u32 allow0, allow1;
+    bool mirror;
+  };
+  Job jobs[2];
+  int jobCount = 0;
+  const u32 left = (1u << (n / 2)) - 1;
+  if (symmetric && !snapshotsEnabled()) {
+    jobs[jobCount++] = {left, full, true};
+    if (n & 1) jobs[jobCount++] = {1u << (n / 2), left, true};
   } else {
-    s.dfs(0, 0, 0, 0);
+    jobs[jobCount++] = {full, full, false};
+  }
+
+  struct Prepared {
+    u32 hole[MAXN], dead[MAXN];
+    bool feasible, anyDead, mirror;
+  } prep[2];
+
+  for (int j = 0; j < jobCount; ++j) {
+    Prepared& P = prep[j];
+    for (int r = 0; r < n; ++r) P.hole[r] = hole[r];
+    P.hole[0] |= ~jobs[j].allow0 & full;
+    P.hole[1] |= ~jobs[j].allow1 & full;
+    P.mirror = jobs[j].mirror;
+    u32 reach = 0;
+    P.anyDead = false;
+    for (int r = n - 1; r >= 0; --r) {
+      reach |= ~P.hole[r] & full;
+      P.dead[r] = ~reach & full;
+      if (P.dead[r]) P.anyDead = true;
+    }
+    P.feasible = (reach == full);
+    if (P.hole[0] == full || P.hole[1] == full) P.feasible = false;
+  }
+
+#if NQ_LOW_MEMORY
+  if (!snapshotsEnabled()) {
+    long total = 0;
+    for (int j = 0; j < jobCount; ++j) {
+      if (!prep[j].feasible) continue;
+      total += prep[j].anyDead
+                   ? dispatch<false, true>(n, full, prep[j].hole, prep[j].dead, prep[j].mirror, nullptr)
+                   : dispatch<false, false>(n, full, prep[j].hole, prep[j].dead, prep[j].mirror, nullptr);
+    }
+    solutions.reserve(static_cast<size_t>(total));
+  }
+#endif
+
+  for (int j = 0; j < jobCount; ++j) {
+    if (!prep[j].feasible) continue;
+    if (prep[j].anyDead)
+      dispatch<true, true>(n, full, prep[j].hole, prep[j].dead, prep[j].mirror, &solutions);
+    else
+      dispatch<true, false>(n, full, prep[j].hole, prep[j].dead, prep[j].mirror, &solutions);
   }
   return solutions;
 }
+```[cite: 1]
